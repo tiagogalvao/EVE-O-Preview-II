@@ -4,11 +4,9 @@ using System.Drawing;
 using System.Threading.Tasks;
 using System.Windows.Threading;
 using EveOPreview.Configuration.Interface;
-using EveOPreview.Mediator.Messages.Configuration;
-using EveOPreview.Mediator.Messages.Thumbnails;
+using EveOPreview.Core.Configuration.Interface;
 using EveOPreview.Services.Interface;
 using EveOPreview.View.Interface;
-using MediatR;
 
 namespace EveOPreview.Services.Implementation
 {
@@ -28,7 +26,7 @@ namespace EveOPreview.Services.Implementation
 
         #region Private fields
 
-        private readonly IMediator _mediator;
+        private readonly IStorage _storage;
         private readonly IProcessMonitor _processMonitor;
         private readonly IWindowManager _windowManager;
         private readonly IThumbnailConfiguration _configuration;
@@ -50,9 +48,12 @@ namespace EveOPreview.Services.Implementation
 
         #endregion
 
-        public ThumbnailManager(IMediator mediator, IThumbnailConfiguration configuration, IProcessMonitor processMonitor, IWindowManager windowManager, IThumbnailViewFactory factory)
+        public event Action<IReadOnlyList<string>, IReadOnlyList<string>> ThumbnailListUpdated;
+        public event Action<Size> ThumbnailActiveSizeUpdated;
+
+        public ThumbnailManager(IStorage storage, IThumbnailConfiguration configuration, IProcessMonitor processMonitor, IWindowManager windowManager, IThumbnailViewFactory factory)
         {
-            _mediator = mediator;
+            _storage = storage;
             _processMonitor = processMonitor;
             _windowManager = windowManager;
             _configuration = configuration;
@@ -95,7 +96,7 @@ namespace EveOPreview.Services.Implementation
             RefreshThumbnails();
         }
 
-        private async void UpdateThumbnailsList()
+        private void UpdateThumbnailsList()
         {
             _processMonitor.GetUpdatedProcesses(out ICollection<IProcessInfo> addedProcesses, out ICollection<IProcessInfo> updatedProcesses, out ICollection<IProcessInfo> removedProcesses);
 
@@ -181,7 +182,7 @@ namespace EveOPreview.Services.Implementation
 
             if (viewsAdded.Count > 0 || viewsRemoved.Count > 0)
             {
-                await _mediator.Publish(new ThumbnailListUpdated(viewsAdded, viewsRemoved));
+                ThumbnailListUpdated?.Invoke(viewsAdded, viewsRemoved);
             }
         }
 
@@ -458,7 +459,7 @@ namespace EveOPreview.Services.Implementation
             }
         }
 
-        private async void ThumbnailViewResized(nint id)
+        private void ThumbnailViewResized(nint id)
         {
             if (_ignoreViewEvents)
             {
@@ -471,7 +472,7 @@ namespace EveOPreview.Services.Implementation
 
             view.Refresh(false);
 
-            await _mediator.Publish(new ThumbnailActiveSizeUpdated(view.ThumbnailSize));
+            ThumbnailActiveSizeUpdated?.Invoke(view.ThumbnailSize);
         }
 
         private void ThumbnailViewMoved(nint id)
@@ -727,14 +728,14 @@ namespace EveOPreview.Services.Implementation
             }
         }
 
-        private async void RaiseThumbnailLocationUpdatedNotification(string title)
+        private void RaiseThumbnailLocationUpdatedNotification(string title)
         {
             if (string.IsNullOrEmpty(title) || (title == DEFAULT_CLIENT_TITLE))
             {
                 return;
             }
 
-            await _mediator.Send(new SaveConfiguration());
+            _storage.Save();
         }
 
         // We shouldn't manage some thumbnails (like thumbnail of the EVE client sitting on the login screen)
