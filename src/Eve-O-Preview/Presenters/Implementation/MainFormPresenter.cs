@@ -5,19 +5,15 @@ using System.Drawing;
 using EveOPreview.Configuration.Interface;
 using EveOPreview.Core.Action;
 using EveOPreview.Core.Configuration.Interface;
-using EveOPreview.Mediator.Messages.Configuration;
-using EveOPreview.Mediator.Messages.Services;
-using EveOPreview.Mediator.Messages.Thumbnails;
-using EveOPreview.Presenters.Interface;
+using EveOPreview.Services.Interface;
 using EveOPreview.View.Interface;
-using MediatR;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using EveOPreview.View.Implementation;
 
 namespace EveOPreview.Presenters.Implementation
 {
-    public class MainFormPresenter : Presenter<IMainFormView>, IMainFormPresenter
+    public class MainFormPresenter : Presenter<IMainFormView>
     {
         #region Private constants
 
@@ -28,7 +24,7 @@ namespace EveOPreview.Presenters.Implementation
 
         #region Private fields
 
-        private readonly IMediator _mediator;
+        private readonly IThumbnailManager _thumbnailManager;
         private readonly IThumbnailConfiguration _configuration;
         private readonly IStorage _configurationStorage;
         private readonly ConcurrentDictionary<string, IThumbnailDescription> _descriptionsCache = new();
@@ -40,12 +36,12 @@ namespace EveOPreview.Presenters.Implementation
 
         public MainFormPresenter(
             IMainFormView view,
-            IMediator mediator,
+            IThumbnailManager thumbnailManager,
             IThumbnailConfiguration configuration,
             IStorage configurationStorage)
             : base(view)
         {
-            _mediator = mediator;
+            _thumbnailManager = thumbnailManager;
             _configuration = configuration;
             _configurationStorage = configurationStorage;
 
@@ -57,6 +53,9 @@ namespace EveOPreview.Presenters.Implementation
             View.ThumbnailStateChanged = UpdateThumbnailState;
             View.DocumentationLinkActivated = OpenDocumentationLink;
             View.ApplicationExitRequested = ExitApplication;
+
+            _thumbnailManager.ThumbnailListUpdated += UpdateThumbnailList;
+            _thumbnailManager.ThumbnailActiveSizeUpdated += UpdateThumbnailSize;
         }
 
         private void Activate()
@@ -71,7 +70,7 @@ namespace EveOPreview.Presenters.Implementation
                 View.Minimize();
             }
 
-            _mediator.Send(new StartService());
+            _thumbnailManager.Start();
             _suppressSizeNotifications = false;
         }
 
@@ -83,11 +82,11 @@ namespace EveOPreview.Presenters.Implementation
             }
         }
 
-        private async Task Close(ViewCloseRequest request)
+        private Task Close(ViewCloseRequest request)
         {
             if (_exitApplication || !View.MinimizeToTray)
             {
-                await _mediator.Send(new StopService());
+                _thumbnailManager.Stop();
                 _configurationStorage.Save();
                 request.Allow = true;
                 Environment.Exit(0);
@@ -97,15 +96,19 @@ namespace EveOPreview.Presenters.Implementation
                 request.Allow = false;
                 View.Minimize();
             }
+
+            return Task.CompletedTask;
         }
 
-        private async Task UpdateThumbnailsSize()
+        private Task UpdateThumbnailsSize()
         {
             if (!_suppressSizeNotifications)
             {
                 SaveApplicationSettings();
-                await _mediator.Publish(new ThumbnailConfiguredSizeUpdated());
+                _thumbnailManager.UpdateThumbnailsSize();
             }
+
+            return Task.CompletedTask;
         }
 
         private void LoadApplicationSettings()
@@ -135,7 +138,7 @@ namespace EveOPreview.Presenters.Implementation
             View.ActiveClientHighlightColor = _configuration.ActiveClientHighlightColor;
         }
 
-        private async Task SaveApplicationSettings()
+        private Task SaveApplicationSettings()
         {
             _configuration.MinimizeToTray = View.MinimizeToTray;
             _configuration.ThumbnailOpacity = (float)View.ThumbnailOpacity;
@@ -159,7 +162,7 @@ namespace EveOPreview.Presenters.Implementation
             if (_configuration.ShowThumbnailFrames != View.ShowThumbnailFrames)
             {
                 _configuration.ShowThumbnailFrames = View.ShowThumbnailFrames;
-                await _mediator.Publish(new ThumbnailFrameSettingsUpdated());
+                _thumbnailManager.UpdateThumbnailFrames();
             }
 
             _configuration.EnableActiveClientHighlight = View.EnableActiveClientHighlight;
@@ -167,10 +170,24 @@ namespace EveOPreview.Presenters.Implementation
 
             _configurationStorage.Save();
             View.RefreshZoomSettings();
-            await _mediator.Send(new SaveConfiguration());
+
+            return Task.CompletedTask;
         }
 
-        public void AddThumbnails(IReadOnlyList<string> thumbnailTitles)
+        private void UpdateThumbnailList(IReadOnlyList<string> added, IReadOnlyList<string> removed)
+        {
+            if (added.Count > 0)
+            {
+                AddThumbnails(added);
+            }
+
+            if (removed.Count > 0)
+            {
+                RemoveThumbnails(removed);
+            }
+        }
+
+        private void AddThumbnails(IReadOnlyList<string> thumbnailTitles)
         {
             var descriptions = new List<IThumbnailDescription>(thumbnailTitles.Count);
             foreach (var title in thumbnailTitles)
@@ -186,7 +203,7 @@ namespace EveOPreview.Presenters.Implementation
             View.AddThumbnails(descriptions);
         }
 
-        public void RemoveThumbnails(IReadOnlyList<string> thumbnailTitles)
+        private void RemoveThumbnails(IReadOnlyList<string> thumbnailTitles)
         {
             var descriptions = new List<IThumbnailDescription>(thumbnailTitles.Count);
             foreach (var title in thumbnailTitles)
@@ -203,17 +220,19 @@ namespace EveOPreview.Presenters.Implementation
         private IThumbnailDescription CreateThumbnailDescription(string title) =>
             new ThumbnailDescription(title, _configuration.IsThumbnailDisabled(title));
 
-        private async Task UpdateThumbnailState(string title)
+        private Task UpdateThumbnailState(string title)
         {
             if (_descriptionsCache.TryGetValue(title, out var description))
             {
                 _configuration.ToggleThumbnail(title, description.IsDisabled);
             }
 
-            await _mediator.Send(new SaveConfiguration());
+            _configurationStorage.Save();
+
+            return Task.CompletedTask;
         }
 
-        public void UpdateThumbnailSize(Size size)
+        private void UpdateThumbnailSize(Size size)
         {
             _suppressSizeNotifications = true;
             View.ThumbnailSize = size;
